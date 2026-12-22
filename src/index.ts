@@ -37,37 +37,44 @@ function decodeEntities(str: string): string {
 
 function cleanTitle(str: string | undefined): string {
   if (!str) return 'Untitled';
-  return decodeEntities(str.trim()).replace(/\.\.\.$/, '…');
+  return decodeEntities(str);
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`Timeout after ${ms}ms (${label})`)), ms);
     promise.then(
-      (val) => { clearTimeout(timer); resolve(val); },
-      (err) => { clearTimeout(timer); reject(err); }
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
     );
   });
 }
 
-async function fetchKottkeFullTitle(url: string): Promise<string | null> {
+async function crawlKottkeH1(url: string): Promise<string | null> {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 6000);
     const res = await fetch(url, {
       signal: controller.signal,
-      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; BuboRSS/2.0)' },
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
+      },
     });
     clearTimeout(timer);
     if (!res.ok) return null;
 
     const html = await res.text();
-    const ogMatch = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
-    const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
-    const raw = ogMatch?.[1] || titleMatch?.[1];
-    if (!raw) return null;
+    const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+    if (!h1Match) return null;
 
-    return decodeEntities(raw.replace(/\s*[-|–—]\s*kottke\.org.*$/i, '').trim());
+    return decodeEntities(h1Match[1].replace(/<[^>]+>/g, ''));
   } catch {
     return null;
   }
@@ -98,9 +105,9 @@ async function fetchFeed(url: string, errorFeeds: string[]) {
       let title = cleanTitle(item.title);
       const link = item.link || '';
 
-      if (isKottke && title.endsWith('…') && link && idx < 15) {
-        const fullTitle = await fetchKottkeFullTitle(link);
-        if (fullTitle) title = fullTitle;
+      if (isKottke && link && idx < 15) {
+        const h1Title = await crawlKottkeH1(link);
+        if (h1Title) title = h1Title;
       }
 
       return {
