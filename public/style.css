@@ -1,9 +1,8 @@
 body {
-  font-family: system-ui;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   font-size: 18px;
+  line-height: 1.5;
 }
-
-
 
 details:focus,
 details:focus-within,
@@ -12,17 +11,24 @@ details:hover {
   /* outline:2px #000 solid; */
 }
 
-
-details ul li {}
+details ul li {
+}
 
 summary {
   cursor: pointer;
 }
 
 summary:hover {
-  opacity: .75;
+  opacity: 0.75;
 }
 
 .feed-url {
   color: #aaa;
+}
+
+@media (max-width: 600px) {
+  body {
+    font-size: 19px;
+    line-height: 1.55;
+  }
 }
