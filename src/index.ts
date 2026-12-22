@@ -1,9 +1,12 @@
 import Parser from 'rss-parser';
 import nunjucks from 'nunjucks';
-import { writeFileSync, readFileSync } from 'fs';
+import { writeFileSync, readFileSync, existsSync, mkdirSync } from 'fs';
 import https from 'https';
 
 const CONCURRENCY = 6;
+const BUILD_COLORS = ['#CDB4DB', '#FFC8DD', '#BDE0FE'];
+const BUILD_ID = process.env.GITHUB_RUN_ID || String(Date.now());
+const HISTORY_PATH = './data/build-history.json';
 
 const standardParser = new Parser({ timeout: 6000 });
 const stubbornParser = new Parser({
@@ -16,8 +19,7 @@ const stubbornParser = new Parser({
   timeout: 8000,
 });
 
-function cleanTitle(str: string | undefined): string {
-  if (!str) return 'Untitled';
+function decodeEntities(str: string): string {
   return str
     .replace(/&#8220;/g, '“')
     .replace(/&#8221;/g, '”')
@@ -25,11 +27,17 @@ function cleanTitle(str: string | undefined): string {
     .replace(/&#8217;/g, '’')
     .replace(/&#8211;/g, '–')
     .replace(/&#8212;/g, '—')
-    .replace(/&#8230;/g, '...')
+    .replace(/&#8230;|&#x2026;/g, '…')
     .replace(/&amp;/g, '&')
     .replace(/&quot;/g, '"')
+    .replace(/&#038;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>');
+}
+
+function cleanTitle(str: string | undefined): string {
+  if (!str) return 'Untitled';
+  return decodeEntities(str.trim()).replace(/\.\.\.$/, '…');
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -40,6 +48,29 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
       (err) => { clearTimeout(timer); reject(err); }
     );
   });
+}
+
+async function fetchKottkeFullTitle(url: string): Promise<string | null> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; BuboRSS/2.0)' },
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+
+    const html = await res.text();
+    const ogMatch = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
+    const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+    const raw = ogMatch?.[1] || titleMatch?.[1];
+    if (!raw) return null;
+
+    return decodeEntities(raw.replace(/\s*[-|–—]\s*kottke\.org.*$/i, '').trim());
+  } catch {
+    return null;
+  }
 }
 
 async function fetchFeed(url: string, errorFeeds: string[]) {
@@ -60,12 +91,42 @@ async function fetchFeed(url: string, errorFeeds: string[]) {
   }
 
   if (!feed?.items) return [];
-  return feed.items.map((item: any) => ({
-    title: cleanTitle(item.title),
-    link: item.link,
-    pubDate: item.pubDate || item.isoDate,
-    feedTitle: feed.title,
-  }));
+  const isKottke = cleanUrl.includes('kottke.org');
+
+  return Promise.all(
+    feed.items.map(async (item: any, idx: number) => {
+      let title = cleanTitle(item.title);
+      const link = item.link || '';
+
+      if (isKottke && title.endsWith('…') && link && idx < 15) {
+        const fullTitle = await fetchKottkeFullTitle(link);
+        if (fullTitle) title = fullTitle;
+      }
+
+      return {
+        title,
+        link,
+        pubDate: item.pubDate || item.isoDate,
+        feedTitle: feed.title || new URL(cleanUrl).hostname,
+        buildId: BUILD_ID,
+      };
+    })
+  );
+}
+
+function loadRecentBuilds(): string[] {
+  if (!existsSync(HISTORY_PATH)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(HISTORY_PATH, 'utf-8'));
+    return Array.isArray(parsed.builds) ? parsed.builds : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveBuildHistory(builds: string[]) {
+  mkdirSync('./data', { recursive: true });
+  writeFileSync(HISTORY_PATH, JSON.stringify({ builds: builds.slice(0, 20) }, null, 2));
 }
 
 async function mapWithConcurrency<T, R>(
@@ -95,14 +156,33 @@ async function mapWithConcurrency<T, R>(
     const template = readFileSync('./config/template.html', 'utf-8');
     const errorFeeds: string[] = [];
 
+    const prevBuilds = loadRecentBuilds().filter((id) => id !== BUILD_ID);
+    const recentBuilds = [BUILD_ID, ...prevBuilds].slice(0, 3);
+    saveBuildHistory([BUILD_ID, ...prevBuilds]);
+
+    const buildColorMap = new Map<string, string>();
+    recentBuilds.forEach((id, index) => {
+      buildColorMap.set(id, BUILD_COLORS[index % BUILD_COLORS.length]);
+    });
+
     const urls = Object.values(feedsData).flat() as string[];
     const perFeedPosts = await mapWithConcurrency(urls, CONCURRENCY, (url) =>
       fetchFeed(url, errorFeeds)
     );
-    const allPosts = perFeedPosts.flat();
 
-    allPosts.sort((a, b) => new Date(b.pubDate).getTime() - new Date(a.pubDate).getTime());
-    const output = env.renderString(template, { allPosts, errorFeeds, now: new Date().toUTCString() });
+    const allPosts = perFeedPosts
+      .flat()
+      .map((post) => ({
+        ...post,
+        feedColor: buildColorMap.get(post.buildId) || null,
+      }))
+      .sort((a, b) => new Date(b.pubDate).getTime() - new Date(a.pubDate).getTime());
+
+    const output = env.renderString(template, {
+      allPosts,
+      errorFeeds,
+      now: new Date().toUTCString(),
+    });
     writeFileSync('./public/index.html', output);
     console.log('✅ Build Successful');
   } catch (error) {
