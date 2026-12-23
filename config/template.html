@@ -3,27 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Bubo Reader</title>
+  <title>Bubo</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
   <main class="container">
-    <header class="site-header">
-      <h1>Bubo Reader</h1>
-      <p class="meta">Updated {{ now }}</p>
-    </header>
-
-    {% if errorFeeds.length %}
-    <section class="errors">
-      <h2>Feed Errors</h2>
-      <ul>
-        {% for err in errorFeeds %}
-        <li>{{ err }}</li>
-        {% endfor %}
-      </ul>
-    </section>
-    {% endif %}
-
     <ul class="post-list">
       {% for post in allPosts %}
       <li class="post-item">
@@ -39,12 +23,20 @@
         <a class="post-title" href="{{ post.link }}" target="_blank" rel="noopener noreferrer">
           {{ post.title }}
         </a>
-        {% if post.pubDate %}
-        <span class="post-date">{{ post.pubDate }}</span>
-        {% endif %}
       </li>
       {% endfor %}
     </ul>
+
+    {% if errorFeeds.length %}
+    <footer class="errors">
+      <h2>Feed Errors</h2>
+      <ul>
+        {% for err in errorFeeds %}
+        <li>{{ err }}</li>
+        {% endfor %}
+      </ul>
+    </footer>
+    {% endif %}
   </main>
 </body>
 </html>
