@@ -1,7 +1,6 @@
 :root {
   --bg: #ffffff;
   --text: #18181b;
-  --muted: #6b7280;
   --border: #e5e7eb;
 }
 
@@ -23,42 +22,6 @@ body {
   padding: 2rem 1.25rem 4rem;
 }
 
-.site-header {
-  margin-bottom: 1.5rem;
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 0.75rem;
-}
-
-.site-header h1 {
-  margin: 0;
-  font-size: 1.5rem;
-}
-
-.meta {
-  margin: 0.25rem 0 0;
-  color: var(--muted);
-  font-size: 0.875rem;
-}
-
-.errors {
-  background: #fff7ed;
-  border: 1px solid #fed7aa;
-  border-radius: 6px;
-  padding: 0.75rem 1rem;
-  margin-bottom: 1.5rem;
-  font-size: 0.875rem;
-}
-
-.errors h2 {
-  margin: 0 0 0.4rem;
-  font-size: 0.95rem;
-}
-
-.errors ul {
-  margin: 0;
-  padding-left: 1.25rem;
-}
-
 .post-list {
   list-style: none;
   margin: 0;
@@ -69,8 +32,8 @@ body {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 0.5rem 0.75rem;
-  padding: 0.65rem 0;
+  gap: 0.35rem 0.75rem;
+  padding: 0.55rem 0;
   border-bottom: 1px solid var(--border);
 }
 
@@ -95,8 +58,20 @@ body {
   text-decoration: underline;
 }
 
-.post-date {
-  color: var(--muted);
-  font-size: 0.78rem;
-  white-space: nowrap;
+.errors {
+  margin-top: 2.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.85rem;
+  color: #52525b;
+}
+
+.errors h2 {
+  margin: 0 0 0.5rem;
+  font-size: 0.9rem;
+}
+
+.errors ul {
+  margin: 0;
+  padding-left: 1.25rem;
 }
