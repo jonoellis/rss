@@ -29,6 +29,12 @@ interface PostItem {
   feedColor?: string | null;
 }
 
+interface BuildHistoryData {
+  builds: string[];
+  buildColors: Record<string, string>;
+  nextColorIndex: number;
+}
+
 function decodeEntities(str: string): string {
   return str
     .replace(/&#8220;/g, '“')
@@ -144,19 +150,44 @@ async function fetchFeed(url: string, errorFeeds: string[]): Promise<PostItem[]>
   );
 }
 
-function loadRecentBuilds(): string[] {
-  if (!existsSync(HISTORY_PATH)) return [];
+function loadBuildHistory(): BuildHistoryData {
+  if (!existsSync(HISTORY_PATH)) {
+    return { builds: [], buildColors: {}, nextColorIndex: 0 };
+  }
   try {
     const parsed = JSON.parse(readFileSync(HISTORY_PATH, 'utf-8'));
-    return Array.isArray(parsed.builds) ? parsed.builds : [];
+    return {
+      builds: Array.isArray(parsed.builds) ? parsed.builds : [],
+      buildColors:
+        parsed.buildColors && typeof parsed.buildColors === 'object' ? parsed.buildColors : {},
+      nextColorIndex:
+        typeof parsed.nextColorIndex === 'number' && Number.isFinite(parsed.nextColorIndex)
+          ? parsed.nextColorIndex
+          : 0,
+    };
   } catch {
-    return [];
+    return { builds: [], buildColors: {}, nextColorIndex: 0 };
   }
 }
 
-function saveBuildHistory(builds: string[]) {
+function saveBuildHistory(data: BuildHistoryData, keepBuildIds: string[]) {
+  const prunedColors: Record<string, string> = {};
+  for (const id of keepBuildIds) {
+    if (data.buildColors[id]) prunedColors[id] = data.buildColors[id];
+  }
   mkdirSync('./data', { recursive: true });
-  writeFileSync(HISTORY_PATH, JSON.stringify({ builds: builds.slice(0, 20) }, null, 2));
+  writeFileSync(
+    HISTORY_PATH,
+    JSON.stringify(
+      {
+        builds: data.builds.slice(0, 20),
+        buildColors: prunedColors,
+        nextColorIndex: data.nextColorIndex,
+      },
+      null,
+      2
+    )
+  );
 }
 
 function loadPostsHistory(): Record<string, PostItem[]> {
@@ -205,15 +236,21 @@ async function mapWithConcurrency<T, R>(
     const template = readFileSync('./config/template.html', 'utf-8');
     const errorFeeds: string[] = [];
 
-    const prevBuilds = loadRecentBuilds().filter((id) => id !== BUILD_ID);
+    const history = loadBuildHistory();
+    let assignedColor = history.buildColors[BUILD_ID];
+    if (!assignedColor) {
+      assignedColor = BUILD_COLORS[history.nextColorIndex % BUILD_COLORS.length];
+      history.buildColors[BUILD_ID] = assignedColor;
+      history.nextColorIndex = (history.nextColorIndex + 1) % BUILD_COLORS.length;
+    }
+
+    const prevBuilds = history.builds.filter((id) => id !== BUILD_ID);
     const allBuilds = [BUILD_ID, ...prevBuilds];
     const recentBuilds = allBuilds.slice(0, 3);
-    saveBuildHistory(allBuilds);
+    history.builds = allBuilds;
+    saveBuildHistory(history, recentBuilds);
 
-    const buildColorMap = new Map<string, string>();
-    recentBuilds.forEach((id, index) => {
-      buildColorMap.set(id, BUILD_COLORS[index % BUILD_COLORS.length]);
-    });
+    console.log(`🎨 Build ${BUILD_ID} color: ${assignedColor}`);
 
     const urls = Object.values(feedsData).flat() as string[];
     const perFeedPosts = await mapWithConcurrency(urls, CONCURRENCY, (url) =>
@@ -225,15 +262,24 @@ async function mapWithConcurrency<T, R>(
     postsHistory[BUILD_ID] = currentPosts;
     savePostsHistory(postsHistory, recentBuilds);
 
-    // Merge from oldest to newest of the 3 recent builds so newer builds win on duplicate links
+    // Merge oldest -> newest so first-seen buildId & color are preserved on existing links
     const mergedByLink = new Map<string, PostItem>();
     for (const id of [...recentBuilds].reverse()) {
       for (const post of postsHistory[id] || []) {
         const key = post.link || `${post.feedTitle}::${post.title}`;
-        mergedByLink.set(key, {
-          ...post,
-          feedColor: buildColorMap.get(post.buildId) || null,
-        });
+        const existing = mergedByLink.get(key);
+        if (!existing) {
+          mergedByLink.set(key, {
+            ...post,
+            feedColor: history.buildColors[post.buildId] || assignedColor,
+          });
+        } else {
+          mergedByLink.set(key, {
+            ...existing,
+            title: post.title || existing.title,
+            pubDate: post.pubDate || existing.pubDate,
+          });
+        }
       }
     }
 
