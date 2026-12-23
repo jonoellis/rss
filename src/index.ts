@@ -7,6 +7,7 @@ const CONCURRENCY = 6;
 const BUILD_COLORS = ['#CDB4DB', '#FFC8DD', '#BDE0FE'];
 const BUILD_ID = process.env.GITHUB_RUN_ID || String(Date.now());
 const HISTORY_PATH = './data/build-history.json';
+const POSTS_HISTORY_PATH = './data/posts-history.json';
 
 const standardParser = new Parser({ timeout: 6000 });
 const stubbornParser = new Parser({
@@ -18,6 +19,15 @@ const stubbornParser = new Parser({
   },
   timeout: 8000,
 });
+
+interface PostItem {
+  title: string;
+  link: string;
+  pubDate: string;
+  feedTitle: string;
+  buildId: string;
+  feedColor?: string | null;
+}
 
 function decodeEntities(str: string): string {
   return str
@@ -88,7 +98,7 @@ async function crawlKottkeH1(url: string): Promise<string | null> {
   }
 }
 
-async function fetchFeed(url: string, errorFeeds: string[]) {
+async function fetchFeed(url: string, errorFeeds: string[]): Promise<PostItem[]> {
   const cleanUrl = url.trim();
   let feed: any = null;
 
@@ -126,7 +136,7 @@ async function fetchFeed(url: string, errorFeeds: string[]) {
       return {
         title,
         link,
-        pubDate: item.pubDate || item.isoDate,
+        pubDate: item.pubDate || item.isoDate || '',
         feedTitle: feed.title || new URL(cleanUrl).hostname,
         buildId: BUILD_ID,
       };
@@ -147,6 +157,25 @@ function loadRecentBuilds(): string[] {
 function saveBuildHistory(builds: string[]) {
   mkdirSync('./data', { recursive: true });
   writeFileSync(HISTORY_PATH, JSON.stringify({ builds: builds.slice(0, 20) }, null, 2));
+}
+
+function loadPostsHistory(): Record<string, PostItem[]> {
+  if (!existsSync(POSTS_HISTORY_PATH)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(POSTS_HISTORY_PATH, 'utf-8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePostsHistory(history: Record<string, PostItem[]>, keepBuildIds: string[]) {
+  const pruned: Record<string, PostItem[]> = {};
+  for (const id of keepBuildIds) {
+    if (history[id]) pruned[id] = history[id];
+  }
+  mkdirSync('./data', { recursive: true });
+  writeFileSync(POSTS_HISTORY_PATH, JSON.stringify(pruned, null, 2));
 }
 
 async function mapWithConcurrency<T, R>(
@@ -177,8 +206,9 @@ async function mapWithConcurrency<T, R>(
     const errorFeeds: string[] = [];
 
     const prevBuilds = loadRecentBuilds().filter((id) => id !== BUILD_ID);
-    const recentBuilds = [BUILD_ID, ...prevBuilds].slice(0, 3);
-    saveBuildHistory([BUILD_ID, ...prevBuilds]);
+    const allBuilds = [BUILD_ID, ...prevBuilds];
+    const recentBuilds = allBuilds.slice(0, 3);
+    saveBuildHistory(allBuilds);
 
     const buildColorMap = new Map<string, string>();
     recentBuilds.forEach((id, index) => {
@@ -189,14 +219,27 @@ async function mapWithConcurrency<T, R>(
     const perFeedPosts = await mapWithConcurrency(urls, CONCURRENCY, (url) =>
       fetchFeed(url, errorFeeds)
     );
+    const currentPosts = perFeedPosts.flat();
 
-    const allPosts = perFeedPosts
-      .flat()
-      .map((post) => ({
-        ...post,
-        feedColor: buildColorMap.get(post.buildId) || null,
-      }))
-      .sort((a, b) => new Date(b.pubDate).getTime() - new Date(a.pubDate).getTime());
+    const postsHistory = loadPostsHistory();
+    postsHistory[BUILD_ID] = currentPosts;
+    savePostsHistory(postsHistory, recentBuilds);
+
+    // Merge from oldest to newest of the 3 recent builds so newer builds win on duplicate links
+    const mergedByLink = new Map<string, PostItem>();
+    for (const id of [...recentBuilds].reverse()) {
+      for (const post of postsHistory[id] || []) {
+        const key = post.link || `${post.feedTitle}::${post.title}`;
+        mergedByLink.set(key, {
+          ...post,
+          feedColor: buildColorMap.get(post.buildId) || null,
+        });
+      }
+    }
+
+    const allPosts = Array.from(mergedByLink.values()).sort(
+      (a, b) => new Date(b.pubDate).getTime() - new Date(a.pubDate).getTime()
+    );
 
     const output = env.renderString(template, {
       allPosts,
