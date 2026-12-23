@@ -57,9 +57,9 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
 }
 
 async function crawlKottkeH1(url: string): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
     const res = await fetch(url, {
       signal: controller.signal,
       headers: {
@@ -67,7 +67,6 @@ async function crawlKottkeH1(url: string): Promise<string | null> {
           'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
       },
     });
-    clearTimeout(timer);
     if (!res.ok) return null;
 
     const html = await res.text();
@@ -77,6 +76,8 @@ async function crawlKottkeH1(url: string): Promise<string | null> {
     return decodeEntities(h1Match[1].replace(/<[^>]+>/g, ''));
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -107,7 +108,12 @@ async function fetchFeed(url: string, errorFeeds: string[]) {
 
       if (isKottke && link && idx < 15) {
         const h1Title = await crawlKottkeH1(link);
-        if (h1Title) title = h1Title;
+        if (h1Title) {
+          console.log(`🏷️ kottke H1: ${link} -> ${h1Title.trim()}`);
+          title = h1Title;
+        } else {
+          console.log(`ℹ️ kottke H1 miss (kept RSS title): ${link}`);
+        }
       }
 
       return {
