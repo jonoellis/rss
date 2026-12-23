@@ -67,14 +67,21 @@ async function crawlKottkeH1(url: string): Promise<string | null> {
           'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
       },
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      console.warn(`⚠️ kottke HTTP ${res.status}: ${url}`);
+      return null;
+    }
 
     const html = await res.text();
     const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-    if (!h1Match) return null;
+    if (!h1Match) {
+      console.warn(`⚠️ kottke no <h1> match: ${url}`);
+      return null;
+    }
 
     return decodeEntities(h1Match[1].replace(/<[^>]+>/g, ''));
-  } catch {
+  } catch (err: any) {
+    console.warn(`⚠️ kottke fetch error (${err?.message || err}): ${url}`);
     return null;
   } finally {
     clearTimeout(timer);
