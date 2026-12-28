@@ -2,9 +2,13 @@
   --bg: #ffffff;
   --text: #18181b;
   --border: #e5e7eb;
+  --feed-yesterday: #3b82f6;
+  --feed-older: #db2777;
 }
 
-* {
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
@@ -42,6 +46,15 @@ body {
   font-size: 0.9rem;
   text-decoration: none;
   white-space: nowrap;
+  color: var(--text);
+}
+
+.post-item[data-age="yesterday"] .feed-name {
+  color: var(--feed-yesterday);
+}
+
+.post-item[data-age="older"] .feed-name {
+  color: var(--feed-older);
 }
 
 .feed-name:hover {
