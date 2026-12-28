@@ -5,6 +5,7 @@ import https from 'https';
 
 const CONCURRENCY = 6;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const TIMEOUT_MS = 12_000;
 
 type AgeBucket = 'yesterday' | 'today' | 'older';
 
@@ -16,15 +17,20 @@ interface PostItem {
   ageBucket: AgeBucket;
 }
 
-const standardParser = new Parser({ timeout: 6000 });
+const stubbornAgent = new https.Agent({
+  rejectUnauthorized: false,
+  keepAlive: false,
+});
+
+const standardParser = new Parser({ timeout: TIMEOUT_MS });
 const stubbornParser = new Parser({
   requestOptions: {
-    agent: new https.Agent({ rejectUnauthorized: false, keepAlive: false }),
+    agent: stubbornAgent,
   },
   headers: {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/121.0.0.0 Safari/537.36',
   },
-  timeout: 8000,
+  timeout: TIMEOUT_MS,
 });
 
 function decodeEntities(str: string): string {
@@ -73,8 +79,8 @@ function utcDayIndex(dateStr: string): number | null {
 function getAgeBucket(pubDate: string, nowUtcDay: number): AgeBucket {
   const postDay = utcDayIndex(pubDate);
   if (postDay === null) return 'older';
+  if (postDay >= nowUtcDay) return 'today';
   if (postDay === nowUtcDay - 1) return 'yesterday';
-  if (postDay >= nowUtcDay - 2) return 'today';
   return 'older';
 }
 
@@ -87,11 +93,11 @@ async function fetchFeed(
   let feed: any = null;
 
   try {
-    feed = await withTimeout(standardParser.parseURL(cleanUrl), 7000, cleanUrl);
+    feed = await withTimeout(standardParser.parseURL(cleanUrl), TIMEOUT_MS, cleanUrl);
   } catch {
     try {
       console.log(`⚠️ Retrying with loose settings: ${cleanUrl}`);
-      feed = await withTimeout(stubbornParser.parseURL(cleanUrl), 9000, cleanUrl);
+      feed = await withTimeout(stubbornParser.parseURL(cleanUrl), TIMEOUT_MS + 1000, cleanUrl);
     } catch (retryError: any) {
       console.error(`❌ FAILED: ${cleanUrl} | ${retryError.message}`);
       errorFeeds.push(`${cleanUrl} (${retryError.code || 'FAIL'})`);
@@ -100,7 +106,7 @@ async function fetchFeed(
   }
 
   if (!feed?.items) return [];
-  const feedTitle = feed.title || new URL(cleanUrl).hostname;
+  const feedTitle = (feed.title || new URL(cleanUrl).hostname).trim();
 
   return feed.items.map((item: any) => {
     const pubDate = item.pubDate || item.isoDate || '';
@@ -135,6 +141,8 @@ async function mapWithConcurrency<T, R>(
 
 (async () => {
   console.log('🚀 Running daily RSS build...');
+  let exitCode = 0;
+
   try {
     const now = new Date();
     const nowUtcDay = Math.floor(now.getTime() / DAY_MS);
@@ -151,7 +159,16 @@ async function mapWithConcurrency<T, R>(
 
     const allPosts = perFeedPosts
       .flat()
-      .sort((a, b) => Date.parse(b.pubDate || '0') - Date.parse(a.pubDate || '0'));
+      .sort((a, b) => {
+        const aMs = Date.parse(a.pubDate || '');
+        const bMs = Date.parse(b.pubDate || '');
+        const aValid = !Number.isNaN(aMs);
+        const bValid = !Number.isNaN(bMs);
+        if (!aValid && !bValid) return 0;
+        if (!aValid) return 1;
+        if (!bValid) return -1;
+        return bMs - aMs;
+      });
 
     const output = env.renderString(template, {
       allPosts,
@@ -164,6 +181,9 @@ async function mapWithConcurrency<T, R>(
     console.log('✅ Build Successful');
   } catch (error) {
     console.error('🔥 Critical Failure:', error);
-    process.exit(1);
+    exitCode = 1;
+  } finally {
+    stubbornAgent.destroy();
+    process.exit(exitCode);
   }
 })();
