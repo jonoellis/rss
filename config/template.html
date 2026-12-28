@@ -3,20 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Bubo</title>
+  <title>rss.ellis.scot</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
   <main class="container">
     <ul class="post-list">
       {% for post in allPosts %}
-      <li class="post-item">
+      <li class="post-item" data-age="{{ post.ageBucket }}">
         <a
           class="feed-name"
           href="{{ post.link }}"
           target="_blank"
           rel="noopener noreferrer"
-          {% if post.feedColor %}style="color: {{ post.feedColor }};"{% endif %}
         >
           {{ post.feedTitle }}
         </a>
