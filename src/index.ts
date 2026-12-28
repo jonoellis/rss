@@ -1,13 +1,20 @@
 import Parser from 'rss-parser';
 import nunjucks from 'nunjucks';
-import { writeFileSync, readFileSync, existsSync, mkdirSync } from 'fs';
+import { writeFileSync, readFileSync, mkdirSync } from 'fs';
 import https from 'https';
 
 const CONCURRENCY = 6;
-const BUILD_COLORS = ['#CDB4DB', '#FFC8DD', '#BDE0FE'];
-const BUILD_ID = process.env.GITHUB_RUN_ID || String(Date.now());
-const HISTORY_PATH = './data/build-history.json';
-const POSTS_HISTORY_PATH = './data/posts-history.json';
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+type AgeBucket = 'yesterday' | 'today' | 'older';
+
+interface PostItem {
+  title: string;
+  link: string;
+  pubDate: string;
+  feedTitle: string;
+  ageBucket: AgeBucket;
+}
 
 const standardParser = new Parser({ timeout: 6000 });
 const stubbornParser = new Parser({
@@ -19,21 +26,6 @@ const stubbornParser = new Parser({
   },
   timeout: 8000,
 });
-
-interface PostItem {
-  title: string;
-  link: string;
-  pubDate: string;
-  feedTitle: string;
-  buildId: string;
-  feedColor?: string | null;
-}
-
-interface BuildHistoryData {
-  builds: string[];
-  buildColors: Record<string, string>;
-  nextColorIndex: number;
-}
 
 function decodeEntities(str: string): string {
   return str
@@ -53,7 +45,7 @@ function decodeEntities(str: string): string {
 
 function cleanTitle(str: string | undefined): string {
   if (!str) return 'Untitled';
-  return decodeEntities(str);
+  return decodeEntities(str).trim();
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
@@ -72,39 +64,25 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   });
 }
 
-async function crawlKottkeH1(url: string): Promise<string | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 6000);
-  try {
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
-      },
-    });
-    if (!res.ok) {
-      console.warn(`⚠️ kottke HTTP ${res.status}: ${url}`);
-      return null;
-    }
-
-    const html = await res.text();
-    const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-    if (!h1Match) {
-      console.warn(`⚠️ kottke no <h1> match: ${url}`);
-      return null;
-    }
-
-    return decodeEntities(h1Match[1].replace(/<[^>]+>/g, ''));
-  } catch (err: any) {
-    console.warn(`⚠️ kottke fetch error (${err?.message || err}): ${url}`);
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+function utcDayIndex(dateStr: string): number | null {
+  const ms = Date.parse(dateStr);
+  if (Number.isNaN(ms)) return null;
+  return Math.floor(ms / DAY_MS);
 }
 
-async function fetchFeed(url: string, errorFeeds: string[]): Promise<PostItem[]> {
+function getAgeBucket(pubDate: string, nowUtcDay: number): AgeBucket {
+  const postDay = utcDayIndex(pubDate);
+  if (postDay === null) return 'older';
+  if (postDay === nowUtcDay - 1) return 'yesterday';
+  if (postDay >= nowUtcDay - 2) return 'today';
+  return 'older';
+}
+
+async function fetchFeed(
+  url: string,
+  errorFeeds: string[],
+  nowUtcDay: number
+): Promise<PostItem[]> {
   const cleanUrl = url.trim();
   let feed: any = null;
 
@@ -122,91 +100,18 @@ async function fetchFeed(url: string, errorFeeds: string[]): Promise<PostItem[]>
   }
 
   if (!feed?.items) return [];
-  const isKottke = cleanUrl.includes('kottke.org');
+  const feedTitle = feed.title || new URL(cleanUrl).hostname;
 
-  return Promise.all(
-    feed.items.map(async (item: any, idx: number) => {
-      let title = cleanTitle(item.title);
-      const link = item.link || '';
-
-      if (isKottke && link && idx < 15) {
-        const h1Title = await crawlKottkeH1(link);
-        if (h1Title) {
-          console.log(`🏷️ kottke H1: ${link} -> ${h1Title.trim()}`);
-          title = h1Title;
-        } else {
-          console.log(`ℹ️ kottke H1 miss (kept RSS title): ${link}`);
-        }
-      }
-
-      return {
-        title,
-        link,
-        pubDate: item.pubDate || item.isoDate || '',
-        feedTitle: feed.title || new URL(cleanUrl).hostname,
-        buildId: BUILD_ID,
-      };
-    })
-  );
-}
-
-function loadBuildHistory(): BuildHistoryData {
-  if (!existsSync(HISTORY_PATH)) {
-    return { builds: [], buildColors: {}, nextColorIndex: 0 };
-  }
-  try {
-    const parsed = JSON.parse(readFileSync(HISTORY_PATH, 'utf-8'));
+  return feed.items.map((item: any) => {
+    const pubDate = item.pubDate || item.isoDate || '';
     return {
-      builds: Array.isArray(parsed.builds) ? parsed.builds : [],
-      buildColors:
-        parsed.buildColors && typeof parsed.buildColors === 'object' ? parsed.buildColors : {},
-      nextColorIndex:
-        typeof parsed.nextColorIndex === 'number' && Number.isFinite(parsed.nextColorIndex)
-          ? parsed.nextColorIndex
-          : 0,
+      title: cleanTitle(item.title),
+      link: item.link || '',
+      pubDate,
+      feedTitle,
+      ageBucket: getAgeBucket(pubDate, nowUtcDay),
     };
-  } catch {
-    return { builds: [], buildColors: {}, nextColorIndex: 0 };
-  }
-}
-
-function saveBuildHistory(data: BuildHistoryData, keepBuildIds: string[]) {
-  const prunedColors: Record<string, string> = {};
-  for (const id of keepBuildIds) {
-    if (data.buildColors[id]) prunedColors[id] = data.buildColors[id];
-  }
-  mkdirSync('./data', { recursive: true });
-  writeFileSync(
-    HISTORY_PATH,
-    JSON.stringify(
-      {
-        builds: data.builds.slice(0, 20),
-        buildColors: prunedColors,
-        nextColorIndex: data.nextColorIndex,
-      },
-      null,
-      2
-    )
-  );
-}
-
-function loadPostsHistory(): Record<string, PostItem[]> {
-  if (!existsSync(POSTS_HISTORY_PATH)) return {};
-  try {
-    const parsed = JSON.parse(readFileSync(POSTS_HISTORY_PATH, 'utf-8'));
-    return parsed && typeof parsed === 'object' ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function savePostsHistory(history: Record<string, PostItem[]>, keepBuildIds: string[]) {
-  const pruned: Record<string, PostItem[]> = {};
-  for (const id of keepBuildIds) {
-    if (history[id]) pruned[id] = history[id];
-  }
-  mkdirSync('./data', { recursive: true });
-  writeFileSync(POSTS_HISTORY_PATH, JSON.stringify(pruned, null, 2));
+  });
 }
 
 async function mapWithConcurrency<T, R>(
@@ -229,69 +134,32 @@ async function mapWithConcurrency<T, R>(
 }
 
 (async () => {
-  console.log('🚀 Running Smart-Retry Build with Title Cleaning...');
+  console.log('🚀 Running daily RSS build...');
   try {
+    const now = new Date();
+    const nowUtcDay = Math.floor(now.getTime() / DAY_MS);
+
     const env = nunjucks.configure({ autoescape: true });
     const feedsData = JSON.parse(readFileSync('./config/feeds.json', 'utf-8'));
     const template = readFileSync('./config/template.html', 'utf-8');
     const errorFeeds: string[] = [];
 
-    const history = loadBuildHistory();
-    let assignedColor = history.buildColors[BUILD_ID];
-    if (!assignedColor) {
-      assignedColor = BUILD_COLORS[history.nextColorIndex % BUILD_COLORS.length];
-      history.buildColors[BUILD_ID] = assignedColor;
-      history.nextColorIndex = (history.nextColorIndex + 1) % BUILD_COLORS.length;
-    }
-
-    const prevBuilds = history.builds.filter((id) => id !== BUILD_ID);
-    const allBuilds = [BUILD_ID, ...prevBuilds];
-    const recentBuilds = allBuilds.slice(0, 3);
-    history.builds = allBuilds;
-    saveBuildHistory(history, recentBuilds);
-
-    console.log(`🎨 Build ${BUILD_ID} color: ${assignedColor}`);
-
     const urls = Object.values(feedsData).flat() as string[];
     const perFeedPosts = await mapWithConcurrency(urls, CONCURRENCY, (url) =>
-      fetchFeed(url, errorFeeds)
+      fetchFeed(url, errorFeeds, nowUtcDay)
     );
-    const currentPosts = perFeedPosts.flat();
 
-    const postsHistory = loadPostsHistory();
-    postsHistory[BUILD_ID] = currentPosts;
-    savePostsHistory(postsHistory, recentBuilds);
-
-    // Merge oldest -> newest so first-seen buildId & color are preserved on existing links
-    const mergedByLink = new Map<string, PostItem>();
-    for (const id of [...recentBuilds].reverse()) {
-      for (const post of postsHistory[id] || []) {
-        const key = post.link || `${post.feedTitle}::${post.title}`;
-        const existing = mergedByLink.get(key);
-        if (!existing) {
-          mergedByLink.set(key, {
-            ...post,
-            feedColor: history.buildColors[post.buildId] || assignedColor,
-          });
-        } else {
-          mergedByLink.set(key, {
-            ...existing,
-            title: post.title || existing.title,
-            pubDate: post.pubDate || existing.pubDate,
-          });
-        }
-      }
-    }
-
-    const allPosts = Array.from(mergedByLink.values()).sort(
-      (a, b) => new Date(b.pubDate).getTime() - new Date(a.pubDate).getTime()
-    );
+    const allPosts = perFeedPosts
+      .flat()
+      .sort((a, b) => Date.parse(b.pubDate || '0') - Date.parse(a.pubDate || '0'));
 
     const output = env.renderString(template, {
       allPosts,
       errorFeeds,
-      now: new Date().toUTCString(),
+      now: now.toUTCString(),
     });
+
+    mkdirSync('./public', { recursive: true });
     writeFileSync('./public/index.html', output);
     console.log('✅ Build Successful');
   } catch (error) {
