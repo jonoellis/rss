@@ -48,7 +48,7 @@
 "https://100r.ca/links/rss.xml",
 "https://mwhile.com/feed.rss"
       ],
-  "Comics": ["https://syndicated.livejournal.com/xkcd_rss/data/rss"],
+  "Comics": ["https://xkcd.com/rss.xml"],
   "Industry": [
 "https://blog.google/rss/",
 "https://www.simoahava.com/index.xml",
