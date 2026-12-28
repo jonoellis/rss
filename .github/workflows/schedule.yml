@@ -35,7 +35,7 @@ jobs:
         run: npm ci
 
       - name: Build feed site
-        run: npm run build:bubo
+        run: npm run build:site
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
